@@ -16,9 +16,10 @@ function setup(api) {
  };
  globalThis.document={getElementById:el,querySelectorAll:()=>[]};globalThis.window={resa:api};
  let profile=defaultProfile(),saves=0;
+ const reconnectUpdates=[];
  const controls=mountDeviceControls({getProfile:()=>profile,onRead:(s,options)=>{profile=withDevice(profile,s,options);
- },onSaved:()=>{saves++;},onUndo:p=>{profile=p;}});
- return {el,controls,get profile(){return profile;},get saves(){return saves;},cleanup(){globalThis.document=oldDocument;globalThis.window=oldWindow;}};
+ },onSaved:rgb=>{saves++;reconnectUpdates.push(rgb);},onUndo:p=>{profile=p;}});
+ return {el,controls,reconnectUpdates,get profile(){return profile;},get saves(){return saves;},cleanup(){globalThis.document=oldDocument;globalThis.window=oldWindow;}};
 }
 test('connection loads actual settings; editing never writes; Save changes applies and then saves',async()=>{
  const calls=[];
@@ -30,6 +31,7 @@ test('connection loads actual settings; editing never writes; Save changes appli
   ui.profile.dpi[0]=800;ui.controls.refresh();assert.equal(calls.length,1);assert.equal(ui.el('save').disabled,false);
   await ui.el('save').events.click();assert.equal(calls.length,2);assert.equal(calls[1].changes.dpi.values[0],800);
   assert.deepEqual(Object.keys(calls[1].changes),['dpi']);assert.equal(ui.saves,1);assert.equal(ui.el('save').disabled,true);assert.match(ui.el('save-status').textContent,/Settings read back/);
+  assert.deepEqual(ui.reconnectUpdates,[undefined]);
  }finally{ui.cleanup();}
 });
 test('duplicate Save clicks send once and local persistence waits for the device result',async()=>{
@@ -94,6 +96,38 @@ test('Off is sent without a later brightness write that could switch lights back
  try {
   await ui.controls.setDevices([node]);ui.profile.lighting.effect='Off';ui.controls.refresh();await ui.el('save').events.click();
   assert.equal(calls.length,1);assert.equal(calls[0].effect,'Off');assert.equal(ui.profile.lighting.effect,'Off');assert.equal(ui.saves,1);
+  assert.deepEqual(ui.reconnectUpdates,calls);
+ }finally{ui.cleanup();}
+});
+test('Apply resends an unchanged Off preset after reconnect',async()=>{
+ const calls=[];
+ const ui=setup({
+  readDevice:async()=>result(),
+  applyDevice:async()=>{throw Error('unexpected configuration write');},
+  applyRGB:async request=>{
+   calls.push(request);
+   return {status:'sent-unverified',reports_sent:7,physical_effect_verified:false};
+  }
+ });
+ try {
+  await ui.controls.setDevices([node]);
+  ui.profile.lighting.effect='Off';
+  ui.controls.refresh();
+  await ui.el('save').events.click();
+  calls.length=0;
+
+  await ui.controls.setDevices([]);
+  assert.equal(ui.el('save').disabled,true);
+  await ui.controls.setDevices([node]);
+
+  assert.equal(calls.length,0);
+  assert.equal(ui.controls.hasPending(),false);
+  assert.equal(ui.el('undo').disabled,true);
+  assert.equal(ui.el('save').disabled,false);
+  await ui.el('save').events.click();
+  assert.deepEqual(calls.map(request=>request.effect),['Off']);
+  assert.match(ui.el('save-status').textContent,/Lighting sent/);
+  assert.equal(ui.el('save').disabled,false);
  }finally{ui.cleanup();}
 });
 test('brightness level mapping follows recorded inverse codes and leaves unrelated settings alone',()=>{
@@ -136,7 +170,7 @@ test('an existing Off preset still allows Apply when the mouse has active click 
   ui.profile.lighting.effect='Off';await ui.controls.setDevices([node]);
   assert.equal(ui.el('save').disabled,false);await ui.el('save').events.click();
   assert.deepEqual(request.changes,{lighting:{response_enabled:Array(7).fill(false)}});
-  assert.equal(ui.el('save').disabled,true);
+  assert.equal(ui.el('save').disabled,false);
  }finally{ui.cleanup();}
 });
 test('disconnect and browser preview cannot save device settings',async()=>{

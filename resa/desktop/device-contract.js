@@ -8,7 +8,16 @@ const dpis = [200,400,600,800,1000,1200,1400,1600,1800,2000,2400,3200,4000,4800,
 function deviceRequest(action, input) {
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
   const keys = (value, names) => object(value) && Object.keys(value).sort().join() === names.sort().join();
-  if (action === 'read') { if (!keys(input, [])) throw Error('Read accepts no settings.'); return {}; }
+  if (action === 'read' || action === 'reconnect-read') {
+    if (!keys(input, [])) throw Error('Read accepts no settings.');
+    return {};
+  }
+  if (action === 'reconnect-save') {
+    if (!object(input) || !Object.keys(input).length || Object.keys(input).some(key=>!['enabled','rgb'].includes(key)) ||
+        ('enabled' in input && typeof input.enabled!=='boolean')) throw Error('Invalid reconnect lighting settings.');
+    if ('rgb' in input && input.rgb!==null) deviceRequest('rgb',input.rgb);
+    return structuredClone(input);
+  }
   if (action === 'rgb') {
     if (!keys(input, ['effect','color','speed']) || !['Static','Breathing','Off'].includes(input.effect) || !/^#[\da-f]{6}$/i.test(input.color) || !Number.isInteger(input.speed) || input.speed < 0 || input.speed > 5) throw Error('Invalid lighting settings.');
     return structuredClone(input);
@@ -29,6 +38,10 @@ function deviceRequest(action, input) {
   return structuredClone(input);
 }
 function deviceResult(action, result) {
+  if (action==='reconnect-read'||action==='reconnect-save') {
+    if (!result || !Object.hasOwn(result,'enabled') || !Object.hasOwn(result,'rgb')) throw Error('Incomplete reconnect lighting settings.');
+    return deviceRequest('reconnect-save',result);
+  }
   if (action==='rgb') {
     if (result?.status!=='sent-unverified' || result.reports_sent!==7 || result.physical_effect_verified!==false) throw Error('Unexpected lighting response. Check the mouse before retrying.');
     return result;

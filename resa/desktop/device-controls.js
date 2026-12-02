@@ -6,6 +6,11 @@ const sameDeviceValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const brightnessCode=percent=>6-Math.round(percent*6/100);
 export const brightnessPercent=code=>Math.round((6-Math.min(code,6))*100/6);
 
+export function liveLightingSettings(light) {
+  if(!['Static','Breathing','Off'].includes(light.effect))return null;
+  return {effect:light.effect,color:light.color,speed:Math.min(5,Math.round(light.speed/20))};
+}
+
 export function changesFor(profile,device,baseline) {
   if(!profile.buttons.includes('Left click'))throw Error('Keep at least one button assigned to Left click.');
   const changes={};
@@ -28,9 +33,10 @@ export function changesFor(profile,device,baseline) {
     if(!sameDeviceValue(enabled,device.lighting.response_enabled))lighting.response_enabled=[...enabled];
   }
   if(Object.keys(lighting).length)changes.lighting=lighting;
-  const live=['Static','Breathing','Off'].includes(light.effect);
   const lightingChanged=['effect','color','speed'].some(key=>light[key]!==old[key]);
-  const rgb=live&&(lightingChanged||(device.lighting&&Object.keys(changes).length))?{effect:light.effect,color:light.color,speed:Math.min(5,Math.round(light.speed/20))}:null;
+  // Off can be lost on reconnect even when the preset is unchanged.
+  const sendRGB=light.effect==='Off'||lightingChanged||(device.lighting&&Object.keys(changes).length);
+  const rgb=sendRGB?liveLightingSettings(light):null;
   return {changes,rgb};
 }
 
@@ -70,9 +76,10 @@ export function mountDeviceControls({getProfile,onRead,onSaved,onUndo}) {
   let canRestore=false,lastMessage='Connect the mouse to Linux to load its settings.';
   const pending=()=>Boolean(baseline&&(!sameDeviceValue(getProfile(),baseline)||
     (getProfile().lighting.effect==='Off'&&(device?.lighting?.response_enabled?.some(Boolean)||device?.lighting?.effect==='Button Response'))));
+  const canApply=(changed=pending())=>!busy&&ready&&available&&(changed||getProfile().lighting.effect==='Off');
   function update() {
     const changed=pending();
-    $('save').disabled=busy||!ready||!available||!changed;
+    $('save').disabled=!canApply(changed);
     $('undo').disabled=busy||!changed;
     $('device-restore').disabled=busy||!ready||!canRestore;
     // A failed operation must never strand the whole editor in a disabled state.
@@ -83,7 +90,7 @@ export function mountDeviceControls({getProfile,onRead,onSaved,onUndo}) {
     $('save-status').setAttribute?.('role',hasError?'alert':'status');
     document.querySelectorAll('.profile').forEach(button=>{button.disabled=busy;});
     $('save').textContent=busy?'Working…':'Apply changes';
-    $('save-status').textContent=ready&&changed&&!busy?'Unapplied changes · Apply changes updates the mouse and saves your preset.':lastMessage;
+    $('save-status').textContent=ready&&changed&&!busy&&!hasError?'Unapplied changes · Apply changes updates the mouse and saves your preset.':lastMessage;
   }
   function status(message){hasError=false;lastMessage=message;update();}
   function failure(message,error){
@@ -107,7 +114,7 @@ export function mountDeviceControls({getProfile,onRead,onSaved,onUndo}) {
     finally{busy=false;update();}
   }
   async function save() {
-    if(busy||!ready||!available||!pending())return;
+    if(!canApply())return;
     let profile=cloneDeviceProfile(getProfile());
     let sentRGB=false,wrote=false;
     busy=true;status('Applying changes to your mouse…');
@@ -134,10 +141,11 @@ export function mountDeviceControls({getProfile,onRead,onSaved,onUndo}) {
       }
       if(!available)throw Error('Mouse disconnected while saving. Refresh before retrying.');
       onRead(device,{preserveLive:sentRGB});
-      baseline=cloneDeviceProfile(getProfile());
       ready=true;
-      try {onSaved();}
-      catch(error){lastMessage=`Mouse operation finished, but the local preset could not be saved: ${error.message}`;return;}
+      const reconnectRgb=plan.rgb ?? (plan.changes.lighting?.effect ? null : undefined);
+      try {await onSaved(reconnectRgb);}
+      catch(error){failure('Mouse operation finished. Apply changes to retry saving your preset.',error);return;}
+      baseline=cloneDeviceProfile(getProfile());
       lastMessage=sentRGB?'Lighting sent · Check the physical lights. Preset saved automatically.':wrote?'Settings read back · Check the mouse response. Preset saved automatically.':'Preset saved automatically · Mouse already has these settings. Macro previews stay local.';
     }catch(error){
       ready=false;revision=null;

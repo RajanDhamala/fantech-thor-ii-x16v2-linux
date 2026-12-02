@@ -110,7 +110,7 @@
             <div class="assignment-column" id="assign-right"></div>
           </div>
           <div class="selection-detail"><span class="tiny-square"></span><span id="selection-description">Button 1 · Left click</span><span class="selection-hint">Click a numbered point to focus its assignment.</span></div>
-          <p class="settings-footnote">All seven assignments use the Game I device slot. Profiles are saved locally.</p>
+          <p class="settings-footnote">All seven assignments use the Office device slot. Profiles are saved locally.</p>
 </section>
 
         <section role="tabpanel" id="panel-sensitivity" aria-labelledby="tab-sensitivity" hidden>
@@ -138,6 +138,8 @@
           <div class="section-heading"><div><h2>Set the atmosphere.</h2><p>Choose an effect, build your palette, or light up each button press.</p></div><span class="quiet-tag">LIGHTING</span></div>
           <div class="lighting-layout"><div class="lighting-preview"><div id="lighting-art"></div><span id="effect-caption">LOCAL PREVIEW</span></div><div class="lighting-settings">
             <label class="lights-toggle"><span>Lights on</span><input id="lights-enabled" type="checkbox" checked></label>
+            <label class="symmetry-toggle"><input id="restore-reconnect-lighting" type="checkbox" aria-describedby="reconnect-lighting-status" disabled> Restore lighting on reconnect</label>
+            <p id="reconnect-lighting-status" class="field-footnote" role="status">Uses the Resa service at sign-in and when the mouse is plugged in.</p>
             <label class="field-label" for="effect">Effect</label><select id="effect"></select>
             <div id="accent-controls">
               <div class="field-heading"><label class="field-label" for="color">Accent color</label><span id="color-value" class="mono"></span></div><div class="color-row"><input type="color" id="color" aria-label="Lighting color"><div id="swatches" class="swatches"></div></div>

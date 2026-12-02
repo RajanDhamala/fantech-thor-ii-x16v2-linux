@@ -56,8 +56,9 @@ app.whenReady().then(() => {
   ipcMain.handle('device:operation', async (event, action, input) => {
     requireApplicationWindow(event);
     const request = deviceRequest(action,input);
-    if (pendingDevice || pendingLighting) throw new Error('A mouse operation is already in progress.');
-    pendingDevice=true;
+    const preferenceOnly=action==='reconnect-read'||action==='reconnect-save';
+    if (!preferenceOnly && (pendingDevice || pendingLighting)) throw new Error('A mouse operation is already in progress.');
+    if (!preferenceOnly) pendingDevice=true;
     try {
       return await new Promise((resolve,reject)=>{
         const child=execFile(path.join(root,'bin','resa'),['device',action],
@@ -70,7 +71,7 @@ app.whenReady().then(() => {
         child.stdin.on('error',()=>{});
         child.stdin.end(JSON.stringify(request));
       });
-    } finally { pendingDevice=false; }
+    } finally { if (!preferenceOnly) pendingDevice=false; }
   });
   ipcMain.handle('lighting:plan', (event, settings) => runLightingHelper(event, settings, false));
   ipcMain.handle('lighting:apply', (event, settings) => runLightingHelper(event, settings, true));

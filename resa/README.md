@@ -73,7 +73,37 @@ alone does not commit mouse configuration. A failed Apply retains pending edits;
 The 3D model is an approximation. Its lighting is a profile preview, not a
 simulation of measured physical effects. Palette channels are quantized to four
 bits; exact Windows picker rounding and physical colors are not established.
-Local presets do not switch onboard profiles.
+Button assignments and reaction settings use the mouse's Office slot. Local presets do not switch onboard profiles.
+
+## Restore lighting on reconnect
+
+**Lighting → Restore lighting on reconnect** creates
+`~/.config/resa/reconnect-lighting.json` (or uses absolute `XDG_CONFIG_HOME`).
+While it is enabled, **Apply changes** saves the lighting sent to the mouse.
+The user service runs once at sign-in and each time udev detects the mouse. It
+resends **Off**, **Static**, or **Breathing**. Other effects use the configuration
+already on the mouse. Turning the preference off deletes the file and the helper
+exits without sending lighting reports.
+
+On a systemd desktop, set up the optional service from the `resa/` folder once.
+The [device access rule](udev/70-resa.rules) or equivalent must already grant your
+active desktop account access to the mouse:
+
+```sh
+make build
+install -d "$HOME/.local/bin" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+ln -sfnT "$(pwd)/bin/resa" "$HOME/.local/bin/resa-lighting-helper"
+install -m 0644 systemd/resa-lighting-reconnect.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable resa-lighting-reconnect.service
+sudo install -m 0644 udev/71-resa-lighting-reconnect.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Enable the preference in Resa, apply your lighting, then close Resa and unplug
+and replug the mouse. To run a manual check with the mouse connected, use
+`systemctl --user start resa-lighting-reconnect.service` and view its output
+with `journalctl --user -u resa-lighting-reconnect.service -n 20`.
 
 ## Backups and recovery
 

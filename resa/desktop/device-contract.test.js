@@ -34,6 +34,15 @@ test('RGB requests cannot choose extra effects, raw commands, or packet counts',
   assert.throws(()=>deviceResult('rgb',{status:'sent-unverified',reports_sent:1,physical_effect_verified:false}));
 });
 
+test('reconnect preferences accept a toggle and the same bounded live lighting settings',()=>{
+  const prefs={enabled:true,rgb:{effect:'Off',color:'#000000',speed:0}};
+  assert.deepEqual(deviceRequest('reconnect-save',prefs),prefs);
+  assert.deepEqual(deviceResult('reconnect-read',{enabled:false,rgb:null}),{enabled:false,rgb:null});
+  assert.throws(()=>deviceRequest('reconnect-save',{enabled:1}));
+  assert.throws(()=>deviceRequest('reconnect-save',{rgb:{...prefs.rgb,command:24}}));
+  assert.throws(()=>deviceResult('reconnect-read',{enabled:true}));
+});
+
 test('DPI endpoint requests preserve exact minimum and maximum, rejecting in-between guesses',()=>{
   for(const value of [200,12800]){
     const p=defaultProfile();p.dpi[0]=value;

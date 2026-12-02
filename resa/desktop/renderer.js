@@ -3,19 +3,23 @@ import {capturedEffects,allEffects,responseEffects,directions,directionsForEffec
 import { dpiValues, names, defaultProfile, validateProfile, loadProfiles, clone } from './model.js';
 import { enhanceSelect, syncDropdown, focusDropdown, closeDropdown } from './dropdown.js';
 import { mountMouseViewer } from './mouse-viewer.js';
-import { brightnessPercent, withDevice, mountDeviceControls } from './device-controls.js';
+import { brightnessPercent, liveLightingSettings, withDevice, mountDeviceControls } from './device-controls.js';
 import { buttonActions, buttonKeys } from './device-contract.js';
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const storageKey = 'resa.profiles.v1';
 let saved = Array.from({ length: 4 }, defaultProfile);
+let hasSavedProfiles = false;
 let storageProblem = '';
 try {
   const raw = localStorage.getItem(storageKey);
   if (raw) {
     const loaded = loadProfiles(raw);
-    if (loaded) saved = loaded;
+    if (loaded) {
+      saved = loaded;
+      hasSavedProfiles = true;
+    }
     else storageProblem = 'Saved profiles could not be loaded. Preview defaults are shown.';
   }
 } catch { storageProblem = 'Local storage is unavailable. Profile saving may not work.'; }
@@ -376,6 +380,29 @@ async function discover() {
 $('#refresh').addEventListener('click', discover);
 $('#double-click-speed').addEventListener('input',()=>{current().doubleClickMs=Number($('#double-click-speed').value);renderTiming();updateDirty();});
 mountSessionControls();
+const reconnectToggle=$('#restore-reconnect-lighting');
+const reconnectStatus=$('#reconnect-lighting-status');
+const showReconnectSettings=settings=>{
+  reconnectToggle.checked=settings.enabled;
+  reconnectToggle.disabled=false;
+  const effect=settings.rgb?.effect;
+  reconnectStatus.textContent=settings.enabled
+    ? `Saved for reconnect · ${effect ?? 'Mouse’s configured effect'}. Requires the Resa service.`
+    : 'Uses the Resa service at sign-in and when the mouse is plugged in.';
+};
+let reconnectReady=window.resa?.readReconnectLighting?.().then(showReconnectSettings).catch(error=>{
+  reconnectStatus.textContent=`Could not read reconnect lighting · ${error.message}`;
+});
+reconnectToggle.addEventListener('change',()=>{
+  const enabled=reconnectToggle.checked;
+  const settings=enabled?{enabled,rgb:hasSavedProfiles?liveLightingSettings(saved[profileIndex].lighting):null}:{enabled};
+  reconnectToggle.disabled=true;
+  reconnectReady=window.resa.saveReconnectLighting(settings).then(showReconnectSettings).catch(error=>{
+    reconnectToggle.checked=!enabled;
+    reconnectToggle.disabled=false;
+    reconnectStatus.textContent=`Could not save reconnect lighting · ${error.message}`;
+  });
+});
 $('#polling-rate').addEventListener('change',()=>{current().polling=Number($('#polling-rate').value);updateDirty();});
 $('#lights-enabled').addEventListener('change',()=>{current().lighting.effect=$('#lights-enabled').checked?(capturedEffects.includes(lastLightEffect)||['Static','Breathing'].includes(lastLightEffect)?lastLightEffect:'Light On'):'Off';renderLighting();updateDirty();});
 $('#device-info').addEventListener('click', () => $('#details-dialog').showModal());
@@ -389,11 +416,23 @@ deviceControls = mountDeviceControls({
     profiles[profileIndex]=withDevice(current(),settings,options);
     editBaselines[profileIndex]=clone(current());render();
   },
-  onSaved: () => {
-    if(!validateProfile(current()))throw Error('Unsupported preset values');
-    const next=saved.map(clone);next[profileIndex]=clone(current());
-    localStorage.setItem(storageKey,JSON.stringify({version:1,profiles:next}));
-    saved=next;editBaselines[profileIndex]=clone(current());renderProfiles();
+  onSaved: async rgb => {
+    try {
+      await reconnectReady;
+      if(reconnectToggle.checked&&rgb!==undefined){
+        const settings=await window.resa.saveReconnectLighting({rgb});
+        showReconnectSettings(settings);
+      }
+    } catch(error) {
+      reconnectStatus.textContent=`Could not save reconnect lighting · ${error.message}`;
+      throw error;
+    } finally {
+      if(!validateProfile(current()))throw Error('Unsupported preset values');
+      const next=saved.map(clone);next[profileIndex]=clone(current());
+      localStorage.setItem(storageKey,JSON.stringify({version:1,profiles:next}));
+      hasSavedProfiles=true;
+      saved=next;editBaselines[profileIndex]=clone(current());renderProfiles();
+    }
   },
   onUndo: profile => {profiles[profileIndex]=profile;stopPlayback();render();}
 });
