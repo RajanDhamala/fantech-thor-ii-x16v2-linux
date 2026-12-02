@@ -35,7 +35,8 @@ class AdvancedTests(unittest.TestCase):
             backup=Path(directory)/'backup.json';before=w.merge(BASE,{'double_click_ms':150});after=w.merge(before,{'polling':500})
             w.save_backup(backup,before,after);data=json.loads(backup.read_text());data['version']=2
             for name in ['before','after']:
-                for a in (0x1a,0x1b):del data[name][str(a)]
+                for a in w.BUTTON_FIELDS | {0x1a, 0x1b}:
+                    del data[name][str(a)]
             backup.write_text(json.dumps(data));memory=Sim(w.merge(after,{'double_click_ms':300}))
             w.handle('restore',{'expected_revision':w.revision(memory.image)},memory,backup)
             self.assertEqual(w.decode(memory.image)['double_click_ms'],300)

@@ -23,9 +23,12 @@ DPIS = (200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2400, 3200, 4000
 CODES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24)
 RATES = {1000: 0, 500: 1, 250: 3, 125: 7}
 BUTTONS = {'Left click': 1, 'Right click': 3, 'Middle click': 2, 'Back': 4, 'Forward': 5, 'Rapid Fire': 9, 'DPI Loop': 6, 'DPI up': 11, 'DPI down': 12, 'Color cycle': 21}
-# Recordings 08/11/13 map all seven GUI buttons; slots are not GUI order.
-# Actions share the vendor serializer; upper reaction-lighting bits stay intact.
-BUTTON_SLOTS = {'button1': 0x44, 'button2': 0x46, 'button3': 0x45, 'button4': 0x48, 'button5': 0x47, 'button6': 0x49, 'button7': 0x4a}
+# The working Windows Rapid Fire capture and Linux readback identify the Office
+# bank. Records 08/11/13 address Game I, which older Resa backups can still restore.
+BUTTON_SLOTS = {'button1': 0x08, 'button2': 0x0a, 'button3': 0x09, 'button4': 0x0c, 'button5': 0x0b, 'button6': 0x0d, 'button7': 0x0e}
+LEGACY_BUTTON_FIELDS = frozenset(range(0x44, 0x4b))
+BUTTON_FIELDS = frozenset(BUTTON_SLOTS.values())
+ALL_BUTTON_FIELDS = BUTTON_FIELDS | LEGACY_BUTTON_FIELDS
 # Mode codes 5/7/9/10 are readable but remain unavailable until captured.
 MODE_NAMES = ('DPI Breathing Effect', 'Cycle Breathing Effect', 'Light On', 'Flowing Water Effect', 'Mono Water Effect', 'Comet Streak', 'Neon', 'Ambilight', 'Flicker', 'Starlight', 'Ripple', 'Enraptured')
 EFFECTS = {MODE_NAMES[i]: (i, 0) for i in (0, 1, 2, 3, 4, 6, 8, 11)}
@@ -34,17 +37,17 @@ EFFECTS['Button Response'] = (1, 8)
 RESPONSES = ('Cycle Breathing Effect', 'Flowing Water Effect', 'Comet Streak', 'Mono Water Effect')
 DIRECTIONS = ('Clockwise', 'Anti Clockwise', 'Two way', 'Overwrite')
 OLD_COMMON = {0x13, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1e, 0x3f}
-OLD_FIELDS = OLD_COMMON | set(BUTTON_SLOTS.values())
+OLD_FIELDS = OLD_COMMON | LEGACY_BUTTON_FIELDS
 MASKS = {0x13: 0x3f, 0x15: 0xff, 0x16: 0xff, 0x17: 0xff, 0x18: 7, 0x19: 0x3f,
          0x1a: 0xff, 0x1b: 0xff, 0x1c: 0x7f, 0x1d: 0x7f, 0x1e: 0xff, **{a: 0xf0 for a in range(0x20, 0x32)},
          0x33: 0x80, 0x3a: 0x70, 0x3e: 0xff, 0x3f: 0x7f,
-         **{address: 0xff for address in BUTTON_SLOTS.values()}}
+         **{address: 0xff for address in ALL_BUTTON_FIELDS}}
 # Fields sharing bytes must restore independently (color vs brightness, action
 # vs response, direction vs symmetry). Never restore an untouched neighbor.
 RESTORE_FIELDS = {a: (mask,) for a, mask in MASKS.items()}
 RESTORE_FIELDS.update({0x1c: (0x78, 7), 0x1d: tuple(1 << i for i in range(7)),
                        0x3a: (0x30, 0x40), 0x3e: (0xf0, 0x0f), 0x3f: (0x70, 0x0f),
-                       **{a: (0x1f, 0x20, 0xc0) for a in BUTTON_SLOTS.values()}})
+                       **{a: (0x1f, 0x20, 0xc0) for a in ALL_BUTTON_FIELDS}})
 def fragments(addresses):
     parts = []
     for a in sorted(addresses):
@@ -310,9 +313,9 @@ def transact(memory, before, after, backup=None, activate=False):
                 raise DeviceError('Lighting activation could not be confirmed; read the mouse before retrying. ' + str(error)) from error
             return True
         return False
-    if not any(after[address] & 0x1f == BUTTONS['Left click'] for address in BUTTON_SLOTS.values()):
+    button_addresses = LEGACY_BUTTON_FIELDS if any(before[a] != after[a] for a in LEGACY_BUTTON_FIELDS) else BUTTON_FIELDS
+    if not any(after[a] & 0x1f == BUTTONS['Left click'] for a in button_addresses):
         raise ValueError('Keep at least one button assigned to Left click')
-    button_addresses = set(BUTTON_SLOTS.values())
     if not any(before[a] & 0x1f == after[a] & 0x1f == BUTTONS['Left click'] for a in button_addresses):
         # When moving the last Left click between fragments, establish the new
         # assignment before removing the old one. Rollback reverses that order.
@@ -343,15 +346,21 @@ def transact(memory, before, after, backup=None, activate=False):
         raise DeviceError('Update failed; original settings were restored and read back. ' + str(error)) from error
     return True
 
-def private_dir():
+def private_dir(*, create=True):
     base = Path(os.environ.get('XDG_CONFIG_HOME', ''))
     if not base.is_absolute():
         base = Path.home() / '.config'
     folder = base / 'resa'
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if folder.resolve() != folder.absolute():
         raise ValueError('Resa settings directory must not contain symlinks')
-    info = folder.lstat()
+    try:
+        info = folder.lstat()
+    except FileNotFoundError:
+        if create:
+            raise
+        return folder
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise ValueError('Resa settings directory must be owned by you and not publicly writable')
     return folder
@@ -359,10 +368,13 @@ def private_dir():
 def save_backup(path, before, after):
     decode(before)
     decode(after)
-    data = {'version': 4, 'device': '30fa:1440', 'descriptor': DESCRIPTOR, 'before': {str(k): v for k, v in before.items()}, 'after': {str(k): v for k, v in after.items()}}
+    data = {'version': 5, 'device': '30fa:1440', 'descriptor': DESCRIPTOR, 'before': {str(k): v for k, v in before.items()}, 'after': {str(k): v for k, v in after.items()}}
+    write_private_json(path, data)
+
+def write_private_json(path, data):
     temp = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.backup-', delete=False) as file:
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.' + path.name + '-', delete=False) as file:
             temp = Path(file.name)
             json.dump(data, file)
             file.flush()
@@ -379,15 +391,18 @@ def load_backup(path, current=None):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or (info.st_size > 8192):
             raise ValueError('Backup must be a private regular file owned by you')
         data = json.loads(file.read(8193))
-    if not isinstance(data, dict) or set(data) != {'version', 'device', 'descriptor', 'before', 'after'} or type(data['version']) is not int or (data['version'] not in (1, 2, 3, 4)) or (data['device'] != '30fa:1440') or (data['descriptor'] != DESCRIPTOR):
+    if not isinstance(data, dict) or set(data) != {'version', 'device', 'descriptor', 'before', 'after'} or type(data['version']) is not int or data['version'] not in (1, 2, 3, 4, 5) or data['device'] != '30fa:1440' or data['descriptor'] != DESCRIPTOR:
         raise ValueError('Invalid Resa device backup')
     fields = {str(a) for a in MASKS}
+    version = data['version']
     if not isinstance(data['before'], dict) or not isinstance(data['after'], dict):
         raise ValueError('Unexpected backup fields')
     stored_fields = set(data['before'])
-    legacy = [{str(a) for a in OLD_COMMON | buttons} for buttons in ({0x48}, {0x47, 0x48}, set(BUTTON_SLOTS.values()))]
-    allowed = [fields] if data['version'] in (3, 4) else [fields - {str(0x1a), str(0x1b)}] if data['version'] == 2 else legacy
-    if stored_fields not in allowed or set(data['after']) != stored_fields:
+    legacy = [{str(a) for a in OLD_COMMON | buttons} for buttons in ({0x48}, {0x47, 0x48}, LEGACY_BUTTON_FIELDS)]
+    legacy_fields = fields - {str(a) for a in BUTTON_FIELDS}
+    timing_fields = {str(a) for a in (0x1a, 0x1b)}
+    allowed = {1: legacy, 2: [legacy_fields - timing_fields], 3: [legacy_fields], 4: [legacy_fields], 5: [fields]}
+    if stored_fields not in allowed[version] or set(data['after']) != stored_fields:
         raise ValueError('Unexpected backup fields')
     missing = {int(a) for a in fields - stored_fields}
     if missing:
@@ -401,18 +416,20 @@ def load_backup(path, current=None):
             image[address] = current[address]
         decode(image)
         images.append(image)
-    if data['version'] == 4:
+    if version == 5:
+        allowed_masks = {a: 0 if a in LEGACY_BUTTON_FIELDS else mask for a, mask in MASKS.items()}
+    elif version == 4:
         allowed_masks = MASKS
-    elif data['version'] in (2, 3):
-        allowed_masks = {a: mask & ~0x20 if a in BUTTON_SLOTS.values() else mask for a, mask in MASKS.items()}
+    elif version in (2, 3):
+        allowed_masks = {a: mask & ~0x20 if a in LEGACY_BUTTON_FIELDS else mask for a, mask in MASKS.items()}
     else:
-        allowed_masks = {a: (0x1f if a in BUTTON_SLOTS.values() else 0x70 if a == 0x3f else MASKS[a]) if a in OLD_FIELDS else 0 for a in MASKS}
+        allowed_masks = {a: (0x1f if a in LEGACY_BUTTON_FIELDS else 0x70 if a == 0x3f else MASKS[a]) if a in OLD_FIELDS else 0 for a in MASKS}
     if any(((images[0][a] ^ images[1][a]) & ~allowed_masks[a] for a in MASKS)):
         raise ValueError('Backup changes unrelated fields')
     return images
 
 @contextlib.contextmanager
-def device():
+def device(allow_missing=False):
     if os.geteuid() == 0:
         raise DeviceError('Run Resa as your normal desktop user')
     nodes = []
@@ -431,6 +448,9 @@ def device():
             nodes.append(Path('/dev') / entry.name)
         except (OSError, ValueError):
             continue
+    if not nodes and allow_missing:
+        yield None
+        return
     if len(nodes) != 1:
         raise DeviceError('Connect exactly one X16v2 to Linux. Release it from the VM, then refresh Resa')
     fd = os.open(nodes[0], os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -471,6 +491,55 @@ def rgb_reports(settings):
     mode = 8 if effect == 'Breathing' else 10
     packets.append(bytes((7, 0x13, 0xff, mode << 4 | speed, 11, 15 if effect == 'Off' else 8, 0, 0)))
     return packets
+
+def send_rgb(fd, packets):
+    for report in packets:
+        packet = bytearray(report)
+        if fcntl.ioctl(fd, 0xc0084806, packet, True) != 8:
+            raise DeviceError('Incomplete lighting transfer; hardware state is unknown. No retry made')
+    return {'status': 'sent-unverified', 'reports_sent': len(packets), 'physical_effect_verified': False}
+
+def validate_reconnect_settings(settings):
+    if not isinstance(settings, dict) or not settings or set(settings) - {'enabled', 'rgb'}:
+        raise ValueError('Invalid reconnect lighting settings')
+    if 'enabled' in settings and type(settings['enabled']) is not bool:
+        raise ValueError('Reconnect lighting must be enabled or disabled')
+    if settings.get('rgb') is not None:
+        rgb_reports(settings['rgb'])
+
+def read_reconnect_settings(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {'enabled': False, 'rgb': None}
+    with os.fdopen(fd) as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 1024:
+            raise ValueError('Reconnect lighting settings must be a private regular file owned by you')
+        settings = json.loads(file.read(1025))
+    validate_reconnect_settings(settings)
+    if set(settings) != {'enabled', 'rgb'}:
+        raise ValueError('Incomplete reconnect lighting settings')
+    return settings
+
+def handle_reconnect(action, request, path):
+    if action == 'reconnect-save' and request.get('enabled') is False:
+        path.unlink(missing_ok=True)
+        return {'enabled': False, 'rgb': None}
+    settings = read_reconnect_settings(path)
+    if action == 'reconnect-save':
+        # A queued update to RGB must not recreate a disabled preference.
+        if not settings['enabled'] and not request.get('enabled'):
+            return settings
+        settings.update(request)
+        write_private_json(path, settings)
+        return settings
+    if not settings['enabled'] or settings['rgb'] is None:
+        return {'status': 'skipped'}
+    with device(allow_missing=True) as fd:
+        if fd is None:
+            return {'status': 'mouse-unavailable'}
+        return send_rgb(fd, rgb_reports(settings['rgb']))
 
 def can_restore(path, current):
     if path is None:
@@ -516,12 +585,15 @@ def handle(action, request, memory, backup):
     return {'status': 'written-readback' if changed else 'unchanged', 'settings': decode(after), 'revision': revision(after), 'restored': action == 'restore', 'can_restore': can_restore(backup, after)}
 
 def validate_request(action, request):
-    if action == 'read':
+    if action in ('read', 'reconnect-read', 'reconnect-apply'):
         if request != {}:
             raise ValueError('Read accepts no settings')
         return
     if action == 'rgb':
         rgb_reports(request)
+        return
+    if action == 'reconnect-save':
+        validate_reconnect_settings(request)
         return
     fields = {'expected_revision', 'changes'} if action == 'apply' else {'expected_revision'}
     if not isinstance(request, dict) or set(request) != fields:
@@ -536,7 +608,7 @@ def validate_request(action, request):
         merge(image, request['changes'])
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ('read', 'apply', 'restore', 'rgb'):
+    if len(sys.argv) != 2 or sys.argv[1] not in ('read', 'apply', 'restore', 'rgb', 'reconnect-read', 'reconnect-save', 'reconnect-apply'):
         raise ValueError('Unsupported device operation')
     payload = sys.stdin.read(8193)
     if len(payload) > 8192:
@@ -546,24 +618,26 @@ def main():
     validate_request(action, request)
     if os.geteuid() == 0:
         raise DeviceError('Run Resa as your normal desktop user')
-    if action == 'rgb':
-        packets = rgb_reports(request)
-    folder = private_dir()
+    folder = private_dir(create=action not in ('reconnect-read', 'reconnect-apply'))
+    reconnect_path = folder / 'reconnect-lighting.json'
+    if action == 'reconnect-read':
+        print(json.dumps(read_reconnect_settings(reconnect_path)))
+        return
+    if action == 'reconnect-apply' and not reconnect_path.exists():
+        print(json.dumps({'status': 'skipped'}))
+        return
     lock = os.open(folder / 'device.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(lock)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError('Unsafe device lock')
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with device() as fd:
-            if action == 'rgb':
-                for report in packets:
-                    packet = bytearray(report)
-                    if fcntl.ioctl(fd, 0xc0084806, packet, True) != 8:
-                        raise DeviceError('Incomplete lighting transfer; hardware state is unknown. No retry made')
-                result = {'status': 'sent-unverified', 'reports_sent': len(packets), 'physical_effect_verified': False}
-            else:
-                result = handle(action, request, Memory(fd), folder / 'device-backup.json')
+        if action in ('reconnect-save', 'reconnect-apply'):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = handle_reconnect(action, request, reconnect_path)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with device() as fd:
+                result = send_rgb(fd, rgb_reports(request)) if action == 'rgb' else handle(action, request, Memory(fd), folder / 'device-backup.json')
         print(json.dumps(result))
     finally:
         os.close(lock)

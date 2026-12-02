@@ -43,26 +43,26 @@ class CapturedLightingTests(unittest.TestCase):
                     self.assertTrue(all(after[a]==before[a] for a in BASE if a!=address))
         responses=list(w.RESPONSES)*2
         after=w.merge(BASE, {'button5':'Rapid Fire','lighting':{'responses':responses[:7]}})
-        self.assertEqual(after[0x47]&0x1f, 9)
-        self.assertEqual(after[0x47]>>6, 0)
+        self.assertEqual(after[0x0b]&0x1f, 9)
+        self.assertEqual(after[0x0b]>>6, 0)
         with self.assertRaisesRegex(ValueError,'Unrelated'):
             w.transact(Sim(),BASE,{**BASE,0x1c:BASE[0x1c]^0x80})
 
     def test_reaction_enable_changes_only_bit5_and_restores_independently(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'backup.json'
-            before={**BASE,0x44:0xe1,0x46:0x43}
+            before={**BASE,0x08:0xe1,0x0a:0x43}
             memory=Sim(before)
             result=w.handle('apply',{'expected_revision':w.revision(before),'changes':{'lighting':{'response_enabled':[False]*7}}},memory,path)
             self.assertEqual(result['settings']['lighting']['response_enabled'],[False]*7)
             for a in w.BUTTON_SLOTS.values():
                 self.assertEqual(memory.image[a],before[a]&~0x20)
             # Later action and response-type edits must survive restoring Off.
-            memory.image[0x45]=memory.image[0x45]&~0x1f|1
-            memory.image[0x44]=0x85
+            memory.image[0x09]=memory.image[0x09]&~0x1f|1
+            memory.image[0x08]=0x85
             w.handle('restore',{'expected_revision':w.revision(memory.image)},memory,path)
-            self.assertEqual(memory.image[0x44],0xa5)
-            self.assertEqual(memory.image[0x46],0x43)
+            self.assertEqual(memory.image[0x08],0xa5)
+            self.assertEqual(memory.image[0x0a],0x43)
             self.assertEqual(w.decode(memory.image)['lighting']['response_enabled'],w.decode(before)['lighting']['response_enabled'])
 
     def test_old_backups_cannot_modify_reaction_enable(self):
@@ -70,6 +70,9 @@ class CapturedLightingTests(unittest.TestCase):
             path=Path(folder)/'backup.json'
             w.save_backup(path,BASE,{**BASE,0x44:BASE[0x44]^0x20})
             data=json.loads(path.read_text());data['version']=3
+            for name in ('before','after'):
+                for address in w.BUTTON_FIELDS:
+                    del data[name][str(address)]
             path.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError,'unrelated'):
                 w.load_backup(path,BASE)
@@ -108,15 +111,15 @@ class CapturedLightingTests(unittest.TestCase):
             responses=list(w.decode(BASE)['lighting']['responses']);responses[4]='Mono Water Effect'
             memory=Sim()
             w.handle('apply',{'expected_revision':w.revision(BASE),'changes':{'lighting':{'palette':palette,'responses':responses}}},memory,path)
-            self.assertEqual(json.loads(path.read_text())['version'],4)
+            self.assertEqual(json.loads(path.read_text())['version'],5)
             # Subsequent changes share bytes but belong to different fields.
             memory.image[0x3f]=0xe7
             memory.image[0x3e]=memory.image[0x3e]&0xf0|2
-            memory.image[0x47]=memory.image[0x47]&0xe0|9
+            memory.image[0x0b]=memory.image[0x0b]&0xe0|9
             w.handle('restore',{'expected_revision':w.revision(memory.image)},memory,path)
             self.assertEqual(memory.image[0x3f],0xe7)
             self.assertEqual(memory.image[0x3e],0x82)
-            self.assertEqual(memory.image[0x47],0x29)
+            self.assertEqual(memory.image[0x0b],0x29)
 
     def test_palette_transaction_failure_rolls_back_every_attempted_fragment(self):
         palette=[[i,i+1,i+2] for i in range(7)]
@@ -197,7 +200,7 @@ class CapturedLightingTests(unittest.TestCase):
             w.merge(mono,{'lighting':{'direction':'Overwrite'}})
 
     def test_palette_and_response_bits_participate_in_revision(self):
-        for a in (0x20,0x3e,0x3f,0x44,0x4a):
+        for a in (0x20,0x3e,0x3f,0x08,0x0e):
             self.assertNotEqual(w.revision(BASE),w.revision({**BASE,a:BASE[a]^0x40}))
 
     def test_explicit_effect_reselection_activates_once_after_live_off(self):

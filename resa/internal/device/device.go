@@ -19,7 +19,7 @@ func Run(ctx context.Context, action string, input []byte) ([]byte, error) {
 		return nil, fmt.Errorf("device operations require Linux amd64 or arm64")
 	}
 	switch action {
-	case "read", "apply", "restore", "rgb":
+	case "read", "apply", "restore", "rgb", "reconnect-read", "reconnect-save", "reconnect-apply":
 	default:
 		return nil, fmt.Errorf("unsupported device operation")
 	}

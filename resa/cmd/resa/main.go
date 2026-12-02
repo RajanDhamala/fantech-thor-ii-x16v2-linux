@@ -47,7 +47,7 @@ func run() error {
 		return runLighting(os.Args[2:])
 	}
 	if len(os.Args) < 2 || os.Args[1] != "list" {
-		return fmt.Errorf("usage: resa device read|apply|restore|rgb (JSON on stdin) | list [--all] [--json] | lighting [--brightness 0..7] [--speed 0..7] [--json] [--apply --experimental]")
+		return fmt.Errorf("usage: resa device read|apply|restore|rgb|reconnect-read|reconnect-save|reconnect-apply (JSON on stdin) | list [--all] [--json] | lighting [--brightness 0..7] [--speed 0..7] [--json] [--apply --experimental]")
 	}
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	all := fs.Bool("all", false, "include devices other than USB 30fa:1440")

@@ -13,6 +13,7 @@ spec.loader.exec_module(w)
 BASE = {0x13: 240, 0x15: 228, 0x16: 111, 0x17: 40, 0x18: 152, 0x19: 189, 0x1e: 0, 0x3f: 131, 0x44: 33, 0x45: 34, 0x46: 35, 0x47: 36, 0x48: 37, 0x49: 38, 0x4a: 53}
 
 BASE = {**{a: 0 for a in w.MASKS}, **BASE, 0x1c: 0x95, 0x1d: 0xff, 0x33: 0x1f, 0x3a: 0x0b, 0x3e: 0x8f}
+BASE.update(dict(zip(range(0x08, 0x0f), (0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x35))))
 
 class Sim:
 
@@ -47,6 +48,39 @@ class Sim:
 
 class SettingsTests(unittest.TestCase):
 
+    def test_reconnect_replays_only_enabled_saved_live_lighting(self):
+        off = {'effect': 'Off', 'color': '#000000', 'speed': 0}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'reconnect-lighting.json'
+            defaults = {'enabled': False, 'rgb': None}
+            self.assertEqual(w.read_reconnect_settings(path), defaults)
+            with mock.patch.object(w, 'device') as device, mock.patch.object(w, 'send_rgb') as send_rgb:
+                self.assertEqual(w.handle_reconnect('reconnect-apply', {}, path), {'status': 'skipped'})
+                expected = {'enabled': True, 'rgb': off}
+                w.handle_reconnect('reconnect-save', expected, path)
+                self.assertEqual(w.read_reconnect_settings(path), expected)
+
+                device.return_value.__enter__.return_value = None
+                self.assertEqual(w.handle_reconnect('reconnect-apply', {}, path), {'status': 'mouse-unavailable'})
+                send_rgb.assert_not_called()
+
+                device.return_value.__enter__.return_value = 9
+                w.handle_reconnect('reconnect-apply', {}, path)
+                device.assert_called_with(allow_missing=True)
+                send_rgb.assert_called_once_with(9, w.rgb_reports(off))
+                send_rgb.reset_mock()
+
+                w.handle_reconnect('reconnect-save', {'enabled': False}, path)
+                self.assertFalse(path.exists())
+                self.assertEqual(w.read_reconnect_settings(path), defaults)
+                self.assertEqual(w.handle_reconnect('reconnect-save', {'rgb': off}, path), defaults)
+                self.assertFalse(path.exists())
+                self.assertEqual(w.handle_reconnect('reconnect-apply', {}, path), {'status': 'skipped'})
+
+                w.handle_reconnect('reconnect-save', {'enabled': True, 'rgb': None}, path)
+                self.assertEqual(w.handle_reconnect('reconnect-apply', {}, path), {'status': 'skipped'})
+                send_rgb.assert_not_called()
+
     def test_captured_polling_choices_only(self):
         for hz, code in ((1000, 0), (500, 1), (250, 3), (125, 7)):
             after = w.merge(BASE, {'polling': hz})
@@ -58,7 +92,7 @@ class SettingsTests(unittest.TestCase):
                 w.merge(BASE, {'polling': hz})
 
     def test_all_buttons_preserve_reaction_flags_and_other_slots(self):
-        slots = {'button1': 0x44, 'button2': 0x46, 'button3': 0x45, 'button4': 0x48, 'button5': 0x47, 'button6': 0x49, 'button7': 0x4a}
+        slots = {'button1': 0x08, 'button2': 0x0a, 'button3': 0x09, 'button4': 0x0c, 'button5': 0x0b, 'button6': 0x0d, 'button7': 0x0e}
         actions = {'Left click': 1, 'Right click': 3, 'Middle click': 2, 'Back': 4, 'Forward': 5, 'Rapid Fire': 9, 'DPI Loop': 6, 'DPI up': 11, 'DPI down': 12, 'Color cycle': 21}
         self.assertEqual(w.BUTTON_SLOTS, slots)
         self.assertEqual(w.BUTTONS, actions)
@@ -73,18 +107,19 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.merge(BASE, {name: 'Disabled'})
 
-    def test_recording_11_button5_bytes_and_independent_button4(self):
+    def test_office_rapid_fire_capture_and_independent_game_bank(self):
         for action, value in (('Forward', 0x25), ('Back', 0x24), ('Rapid Fire', 0x29)):
             after = w.merge(BASE, {'button5': action})
-            self.assertEqual(after[0x47], value)
-            self.assertEqual(after[0x48], 0x25)
+            self.assertEqual(after[0x0b], value)
+            self.assertEqual(after[0x0c], 0x25)
+            self.assertEqual(after[0x47], 0x24)
         after = w.merge(BASE, {'button4': 'Rapid Fire', 'button5': 'Rapid Fire'})
-        self.assertEqual(w.changed_fragments(BASE, after), [[0x47, 0x48]])
+        self.assertEqual(w.changed_fragments(BASE, after), [[0x0b, 0x0c]])
         memory = Sim(fail_on=1)
         with self.assertRaisesRegex(w.DeviceError, 'original settings were restored'):
             w.transact(memory, BASE, after)
         self.assertEqual(memory.image, BASE)
-        self.assertEqual(memory.writes, [[0x47, 0x48], [0x47, 0x48]])
+        self.assertEqual(memory.writes, [[0x0b, 0x0c], [0x0b, 0x0c]])
 
     def test_button5_participates_in_revision_and_readback(self):
         after = w.merge(BASE, {'button5': 'Rapid Fire'})
@@ -121,7 +156,7 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(w.DeviceError):
             w.handle('apply', {'expected_revision': '0' * 64, 'changes': {'polling': 500}}, m, None)
         self.assertEqual(m.writes, [])
-        for bad in ({**BASE, 0x1e: 2}, {**BASE, 0x48: 62}, {**BASE, 0x15: 180}):
+        for bad in ({**BASE, 0x1e: 2}, {**BASE, 0x0c: 62}, {**BASE, 0x15: 180}):
             with self.assertRaises(w.DeviceError):
                 w.decode(bad)
 
@@ -143,7 +178,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(m.image, BASE)
         self.assertEqual(m.active, BASE)
         self.assertEqual(m.finalizations, 1)
-        self.assertEqual(m.writes, [[0x1e], [0x48], [0x48], [0x1e]])
+        self.assertEqual(m.writes, [[0x0c], [0x1e], [0x1e], [0x0c]])
 
     def test_rollback_failure_is_reported(self):
         m = Sim(fail_on=1, rollback_fail=True)
@@ -183,27 +218,43 @@ class SettingsTests(unittest.TestCase):
                 w.load_backup(path)
 
     def test_both_legacy_backup_formats_preserve_new_button_fields(self):
-        for stored_buttons in ({0x48}, {0x47, 0x48}, set(w.BUTTON_SLOTS.values())):
+        for stored_buttons in ({0x48}, {0x47, 0x48}, w.LEGACY_BUTTON_FIELDS):
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d) / 'backup.json'
                 original = dict(BASE)
-                applied = w.merge(BASE, {'button4': 'Back'})
+                applied = {**BASE, 0x48: 0x24}
                 w.save_backup(path, original, applied)
                 data = json.loads(path.read_text())
                 data['version'] = 1
                 for name in ('before', 'after'):
                     data[name] = {str(a): BASE[a] if name == 'before' else applied[a] for a in w.OLD_COMMON | stored_buttons}
                 path.write_text(json.dumps(data))
-                current = {**applied, 0x44: 0x61, 0x45: 0xa2, 0x46: 0x65, 0x47: 0x69, 0x49: 0x2b, 0x4a: 0xf5}
+                current = {**applied, 0x0b: 0x29, 0x44: 0x61, 0x45: 0xa2, 0x46: 0x65, 0x47: 0x69, 0x49: 0x2b, 0x4a: 0xf5}
                 memory = Sim(current)
                 self.assertTrue(w.can_restore(path, memory.image))
                 w.handle('restore', {'expected_revision': w.revision(memory.image)}, memory, path)
                 self.assertEqual(memory.image[0x48], original[0x48])
                 if 0x47 not in stored_buttons:self.assertEqual(memory.image[0x47], 0x69)
-                for address in w.BUTTON_SLOTS.values():
+                for address in w.ALL_BUTTON_FIELDS:
                     if address not in stored_buttons:
                         self.assertEqual(memory.image[address], current[address])
                 self.assertEqual(memory.writes, [[0x48]])
+
+    def test_game_i_reaction_backup_restores_its_slot_without_changing_office(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'backup.json'
+            applied = {**BASE, 0x47: BASE[0x47] & ~0x20}
+            legacy_fields = set(w.MASKS) - w.BUTTON_FIELDS
+            w.write_private_json(path, {
+                'version': 4, 'device': '30fa:1440', 'descriptor': w.DESCRIPTOR,
+                'before': {str(a): BASE[a] for a in legacy_fields},
+                'after': {str(a): applied[a] for a in legacy_fields},
+            })
+            memory = Sim({**applied, 0x0b: 0x29})
+            w.handle('restore', {'expected_revision': w.revision(memory.image)}, memory, path)
+            self.assertEqual(memory.image[0x47], BASE[0x47])
+            self.assertEqual(memory.image[0x0b], 0x29)
+            self.assertEqual(memory.writes, [[0x47]])
 
     def test_last_left_click_is_required_before_any_backup_or_commit(self):
         request = {'expected_revision': w.revision(BASE), 'changes': {'button1': 'Forward'}}
@@ -224,7 +275,7 @@ class SettingsTests(unittest.TestCase):
     def test_all_button_changes_are_bounded_and_roll_back_both_fragments(self):
         changes = {'button1': 'Forward', 'button2': 'Middle click', 'button3': 'Right click', 'button4': 'Back', 'button5': 'Left click', 'button6': 'DPI up', 'button7': 'Rapid Fire'}
         after = w.merge(BASE, changes)
-        parts = [[0x44, 0x45, 0x46, 0x47, 0x48], [0x49, 0x4a]]
+        parts = [[0x08, 0x09, 0x0a, 0x0b, 0x0c], [0x0d, 0x0e]]
         self.assertEqual(w.changed_fragments(BASE, after), parts)
         memory = Sim(fail_on=2)
         with self.assertRaisesRegex(w.DeviceError, 'original settings were restored'):
@@ -239,11 +290,11 @@ class SettingsTests(unittest.TestCase):
         after = w.merge(BASE, {'button1': 'Forward', 'button7': 'Left click'})
         memory = Sim()
         self.assertTrue(w.transact(memory, BASE, after))
-        self.assertEqual(memory.writes, [[0x4a], [0x44]])
+        self.assertEqual(memory.writes, [[0x0e], [0x08]])
         memory = Sim(fail_on=2)
         with self.assertRaisesRegex(w.DeviceError, 'original settings were restored'):
             w.transact(memory, BASE, after)
-        self.assertEqual(memory.writes, [[0x4a], [0x44], [0x44], [0x4a]])
+        self.assertEqual(memory.writes, [[0x0e], [0x08], [0x08], [0x0e]])
         self.assertEqual(memory.image, BASE)
 
     def test_request_validation_and_allowlist(self):
